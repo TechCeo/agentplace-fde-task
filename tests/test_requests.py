@@ -177,3 +177,42 @@ def test_upstream_records_endpoint_reads_real_upstream_even_in_down_mode(env, go
     r = env["client"].get("/admin/upstream-records", params={"field": "Email", "value": "ada@example.com"})
     assert r.status_code == 200 and r.json()["count"] == 1
     assert env["client"].get("/admin/upstream-records", params={"field": "Name", "value": "x"}).status_code == 422
+
+
+def test_non_text_values_are_rejected_not_stringified(env, good):
+    """Found by the live e2e run: name=12345 was accepted because the code called str() on it."""
+    for field, value in [("name", 12345), ("phone", 4155550100), ("service_id", ["deep-clean"]),
+                         ("email", {"a": "b"}), ("preferred_time", 1765000000), ("notes", 0)]:
+        r = env["client"].post("/requests", json={**good, field: value})
+        assert r.status_code == 422, (field, r.text)
+        assert [e["field"] for e in r.json()["errors"]] == [field], (field, r.json())
+    assert env["upstream"].calls == 0 and not env["upstream"].records
+
+
+def test_resubmit_after_ledger_loss_is_an_honest_duplicate(env, good, tmp_path):
+    """Render's free disk is ephemeral: a restart wipes the ledger but not Airtable.
+
+    The resubmission must say 'duplicate' with the original reference, not 'created' again,
+    and must not touch the existing record.
+    """
+    from app.main import create_app
+    from app.store import Store
+    from fastapi.testclient import TestClient
+
+    first = env["client"].post("/requests", json=good).json()
+    calls_before = env["upstream"].calls
+    fresh = create_app(env["settings"], upstream=env["upstream"], store=Store(str(tmp_path / "wiped.db")),
+                       sleep=lambda s: None)
+    r = TestClient(fresh, headers={"X-API-Key": "test-key"}).post("/requests", json=good)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "duplicate" and r.json()["request_id"] == first["request_id"]
+    assert env["upstream"].calls == calls_before  # no second write
+    assert len(env["upstream"].records) == 1
+
+
+def test_lookup_failure_falls_back_to_normal_delivery(env, good):
+    """If the pre-write lookup itself fails, we still queue honestly rather than erroring."""
+    env["client"].post("/admin/down-mode", params={"enabled": True})
+    r = env["client"].post("/requests", json=good)
+    assert r.status_code == 503 and r.json()["status"] == "queued"
+    assert not env["upstream"].records

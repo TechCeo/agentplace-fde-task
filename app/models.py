@@ -88,6 +88,9 @@ def validate_payload(payload: Any, settings: Settings, now: datetime | None = No
         v = payload.get(f)
         if v is None or (isinstance(v, str) and not v.strip()):
             err(f, "is required")
+        elif not isinstance(v, str):
+            # str(12345) or str(["a@b.c"]) would slip past the later checks, so demand text.
+            err(f, "must be text")
     unknown = sorted(set(payload) - set(REQUIRED_FIELDS) - set(OPTIONAL_FIELDS))
     if unknown:
         err("body", f"unknown fields: {', '.join(unknown)}")
@@ -140,7 +143,8 @@ def validate_payload(payload: Any, settings: Settings, now: datetime | None = No
             else:
                 preferred = parsed.astimezone(timezone.utc).replace(microsecond=0)
 
-    notes = payload.get("notes") or ""
+    notes = payload.get("notes")
+    notes = "" if notes is None else notes
     if not isinstance(notes, str) or len(notes) > 1000:
         err("notes", "must be text of at most 1000 characters")
 
