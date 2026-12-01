@@ -30,6 +30,14 @@ class Upstream(Protocol):
         """Create or update the record keyed by fields['Request ID']; return the upstream record id."""
         ...
 
+    def find(self, field: str, value: str) -> list[dict]:
+        """Records whose `field` equals `value`, as [{"id": ..., "fields": {...}}]. Read-only."""
+        ...
+
+
+def _formula_string(value: str) -> str:
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
 
 class AirtableUpstream:
     def __init__(self, settings: Settings, client: httpx.Client | None = None):
@@ -56,6 +64,26 @@ class AirtableUpstream:
         if r.status_code >= 400:
             raise UpstreamRejected(f"Airtable HTTP {r.status_code}: {r.text[:300]}")
         return r.json()["records"][0]["id"]
+
+    def find(self, field: str, value: str) -> list[dict]:
+        formula = "{" + field + "}=" + _formula_string(value)
+        out: list[dict] = []
+        params: dict = {"filterByFormula": formula, "pageSize": 100}
+        while True:
+            try:
+                r = self.client.get(self.url, params=params,
+                                    headers={"Authorization": f"Bearer {self.settings.airtable_token}"})
+            except httpx.TransportError as e:
+                raise UpstreamUnavailable(f"{type(e).__name__}: {e}") from e
+            if r.status_code == 429 or r.status_code >= 500:
+                raise UpstreamUnavailable(f"Airtable HTTP {r.status_code}")
+            if r.status_code >= 400:
+                raise UpstreamRejected(f"Airtable HTTP {r.status_code}: {r.text[:300]}")
+            data = r.json()
+            out += [{"id": rec["id"], "fields": rec.get("fields", {})} for rec in data.get("records", [])]
+            if not data.get("offset"):
+                return out
+            params["offset"] = data["offset"]
 
 
 class MockUpstream:
@@ -89,6 +117,10 @@ class MockUpstream:
                 raise UpstreamUnavailable("mock ReadTimeout after write")
             return rec["id"]
 
+    def find(self, field: str, value: str) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self.records.values() if r["fields"].get(field) == value]
+
 
 class DownModeUpstream:
     """Wraps any upstream. While settings.down_mode is on, every call fails like a 503."""
@@ -100,3 +132,8 @@ class DownModeUpstream:
         if self.settings.down_mode:
             raise UpstreamUnavailable("down mode: simulated HTTP 503 from external service")
         return self.inner.upsert(fields)
+
+    def find(self, field: str, value: str) -> list[dict]:
+        if self.settings.down_mode:
+            raise UpstreamUnavailable("down mode: simulated HTTP 503 from external service")
+        return self.inner.find(field, value)

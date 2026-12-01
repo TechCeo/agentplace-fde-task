@@ -169,3 +169,11 @@ def test_store_claim_is_atomic_across_threads(tmp_path, good, env):
     with ThreadPoolExecutor(max_workers=20) as pool:
         wins = list(pool.map(lambda i: store.claim(req, "k" if i % 2 else None, {"i": i})[1], range(20)))
     assert wins.count(True) == 1
+
+
+def test_upstream_records_endpoint_reads_real_upstream_even_in_down_mode(env, good):
+    env["client"].post("/requests", json=good)
+    env["client"].post("/admin/down-mode", params={"enabled": True})
+    r = env["client"].get("/admin/upstream-records", params={"field": "Email", "value": "ada@example.com"})
+    assert r.status_code == 200 and r.json()["count"] == 1
+    assert env["client"].get("/admin/upstream-records", params={"field": "Name", "value": "x"}).status_code == 422
