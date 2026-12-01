@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: brightside-booking-integration
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: API_KEY
+        generateValue: true
+      - key: UPSTREAM
+        value: airtable
+      - key: AIRTABLE_TOKEN
+        sync: false
+      - key: AIRTABLE_BASE_ID
+        sync: false
+      - key: QUEUE_RETRY_INTERVAL_S
+        value: "60"
