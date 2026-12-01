@@ -1,7 +1,12 @@
 # Agent setup (Agentplace Builder)
 
-Draft brief and tool contract for the Brightside agent. Finalized once we confirm how the Builder
-connects to an external API (custom HTTP action vs MCP).
+Brief and tool contract for the Brightside agent.
+
+**How the agent reaches this service (confirmed with the Builder, 1 Dec 2026):** the Builder generates
+a server-side *backend tool* that makes the HTTPS POST, so the API key never reaches the browser. The key
+is stored as a server-side environment variable under **Configure -> Environment** (`BRIGHTSIDE_API_KEY`),
+never in the agent's instructions or UI. Do not use the catalog's native Airtable connection: it would
+bypass this service's validation and dedupe.
 
 ## Brief for the Builder
 
