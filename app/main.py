@@ -169,6 +169,21 @@ def create_app(settings: Settings | None = None, upstream: Upstream | None = Non
         logging.getLogger("api").warning(f"down mode set to {enabled}")
         return {"down_mode": settings.down_mode}
 
+    @app.get("/admin/upstream-records")
+    def upstream_records(field: str, value: str, x_api_key: str | None = Header(default=None)):
+        """Read-only view of the external system, for end-to-end tests and support.
+
+        Reads the real upstream directly (ignores down mode) so a test can prove that nothing
+        was written during a simulated outage.
+        """
+        check_key(x_api_key)
+        if field not in ("Request ID", "Email"):
+            raise HTTPException(422, "field must be 'Request ID' or 'Email'")
+        records = upstream.find(field, value)
+        return {"count": len(records),
+                "records": [{"id": r["id"], "request_id": r["fields"].get("Request ID"),
+                             "service_id": r["fields"].get("Service ID")} for r in records]}
+
     @app.post("/admin/flush-queue")
     def flush(x_api_key: str | None = Header(default=None)):
         check_key(x_api_key)

@@ -53,3 +53,18 @@ def test_timeout_is_retryable():
 def test_client_errors_are_permanent(status):
     with pytest.raises(UpstreamRejected):
         AirtableUpstream(settings(), client_returning(status)).upsert({"Request ID": "x"})
+
+
+def test_find_uses_escaped_formula_and_follows_pages():
+    seen = []
+    pages = iter([{"records": [{"id": "rec1", "fields": {}}], "offset": "p2"},
+                  {"records": [{"id": "rec2", "fields": {}}]}])
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json=next(pages))
+
+    up = AirtableUpstream(settings(), httpx.Client(transport=httpx.MockTransport(handler)))
+    assert [r["id"] for r in up.find("Email", 'a"b@example.com')] == ["rec1", "rec2"]
+    assert seen[0].url.params["filterByFormula"] == '{Email}="a\\"b@example.com"'
+    assert seen[1].url.params["offset"] == "p2"
