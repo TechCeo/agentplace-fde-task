@@ -10,7 +10,7 @@ An Agentplace agent for a fictional home-services company, **Brightside Home Ser
 
 ```bash
 make install            # creates .venv and installs dependencies
-make test               # 26 tests: success, incomplete data, duplicates, outages
+make test               # 31 unit tests: success, incomplete data, duplicates, outages
 cp .env.example .env    # optional; defaults use the in-memory mock
 API_KEY=dev make run    # http://localhost:8000/docs
 ```
@@ -41,6 +41,16 @@ curl -s -X POST localhost:8000/admin/flush-queue -H X-API-Key:dev
 ```
 
 (Pick a `preferred_time` that is in the future, Monday to Saturday, 08:00 to 18:00 Pacific.)
+
+### End-to-end suite against the live service
+
+`tests/e2e/e2e.mjs` runs 26 scenarios against a running deployment and the real Airtable table. Before and after each one it counts the actual Airtable rows through `GET /admin/upstream-records`, so every "no record was created" claim is checked downstream, not inferred from the response.
+
+```bash
+API_KEY=... node tests/e2e/e2e.mjs https://brightside-booking-integration.onrender.com
+```
+
+Each run uses its own email addresses, so runs never collide with each other or with real data. It covers success, incomplete data, the same request twice, a new key, no key and different casing, a reused key, 20 concurrent duplicates, an outage followed by recovery, and 19 malformed or hostile inputs.
 
 ## How it fits together
 
@@ -125,5 +135,5 @@ Other endpoints: `GET /services`, `GET /requests/{id}`, `GET /health`, `POST /ad
 ## Known limits
 
 - SQLite on a single instance. For several instances, swap the ledger for Postgres; the `UNIQUE` constraints carry over unchanged.
-- Render's free disk is ephemeral, so the ledger can reset on redeploy. Airtable's upsert on the deterministic `Request ID` still prevents duplicate rows in that case.
+- Render's free disk is ephemeral, so the ledger can reset on redeploy. A request that is new to the ledger is first looked up in Airtable by its deterministic `Request ID`, so a resubmission after a restart still gets an honest `duplicate`, and the upsert prevents a second row even if that lookup fails.
 - No double-booking check across customers: this models a request for a preferred time that the team confirms, not a live calendar.
