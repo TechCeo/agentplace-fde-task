@@ -34,6 +34,17 @@ class Upstream(Protocol):
         """Records whose `field` equals `value`, as [{"id": ..., "fields": {...}}]. Read-only."""
         ...
 
+    def find_test_records(self) -> list[dict]:
+        """Records whose Email is on the reserved test domain example.com (RFC 2606)."""
+        ...
+
+    def delete(self, record_ids: list[str]) -> int:
+        """Delete records by upstream id; return how many were deleted."""
+        ...
+
+
+TEST_EMAIL_DOMAIN = "@example.com"
+
 
 def _formula_string(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
@@ -66,7 +77,31 @@ class AirtableUpstream:
         return r.json()["records"][0]["id"]
 
     def find(self, field: str, value: str) -> list[dict]:
-        formula = "{" + field + "}=" + _formula_string(value)
+        return self._select("{" + field + "}=" + _formula_string(value))
+
+    def find_test_records(self) -> list[dict]:
+        n = len(TEST_EMAIL_DOMAIN)
+        return self._select(f"RIGHT(LOWER({{Email}}), {n})=" + _formula_string(TEST_EMAIL_DOMAIN))
+
+    def _check(self, r: httpx.Response) -> None:
+        if r.status_code == 429 or r.status_code >= 500:
+            raise UpstreamUnavailable(f"Airtable HTTP {r.status_code}")
+        if r.status_code >= 400:
+            raise UpstreamRejected(f"Airtable HTTP {r.status_code}: {r.text[:300]}")
+
+    def delete(self, record_ids: list[str]) -> int:
+        deleted = 0
+        for i in range(0, len(record_ids), 10):  # Airtable deletes at most 10 records per call
+            try:
+                r = self.client.delete(self.url, params=[("records[]", rid) for rid in record_ids[i:i + 10]],
+                                       headers={"Authorization": f"Bearer {self.settings.airtable_token}"})
+            except httpx.TransportError as e:
+                raise UpstreamUnavailable(f"{type(e).__name__}: {e}") from e
+            self._check(r)
+            deleted += sum(1 for rec in r.json().get("records", []) if rec.get("deleted"))
+        return deleted
+
+    def _select(self, formula: str) -> list[dict]:
         out: list[dict] = []
         params: dict = {"filterByFormula": formula, "pageSize": 100}
         while True:
@@ -121,6 +156,18 @@ class MockUpstream:
         with self._lock:
             return [dict(r) for r in self.records.values() if r["fields"].get(field) == value]
 
+    def find_test_records(self) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self.records.values()
+                    if str(r["fields"].get("Email", "")).lower().endswith(TEST_EMAIL_DOMAIN)]
+
+    def delete(self, record_ids: list[str]) -> int:
+        with self._lock:
+            doomed = [k for k, r in self.records.items() if r["id"] in set(record_ids)]
+            for k in doomed:
+                del self.records[k]
+            return len(doomed)
+
 
 class DownModeUpstream:
     """Wraps any upstream. While settings.down_mode is on, every call fails like a 503."""
@@ -137,3 +184,9 @@ class DownModeUpstream:
         if self.settings.down_mode:
             raise UpstreamUnavailable("down mode: simulated HTTP 503 from external service")
         return self.inner.find(field, value)
+
+    def find_test_records(self) -> list[dict]:
+        return self.inner.find_test_records()  # admin cleanup, not customer traffic
+
+    def delete(self, record_ids: list[str]) -> int:
+        return self.inner.delete(record_ids)

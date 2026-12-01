@@ -158,6 +158,10 @@ class Store:
                 (status, upstream_id, attempts, error, _now(), request_id),
             )
 
+    def delete(self, request_ids: list[str]) -> int:
+        with self._conn() as c:
+            return sum(c.execute("DELETE FROM requests WHERE request_id=?", (rid,)).rowcount for rid in request_ids)
+
     def queued_ids(self) -> list[str]:
         with self._conn() as c:
             return [r[0] for r in c.execute("SELECT request_id FROM requests WHERE status='queued' ORDER BY created_at")]
