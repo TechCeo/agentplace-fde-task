@@ -27,7 +27,8 @@ from .config import Settings
 from .delivery import deliver
 from .models import SERVICES, ValidationFailed, validate_payload
 from .store import KeyConflict, Store
-from .upstream import AirtableUpstream, DownModeUpstream, MockUpstream, Upstream
+from .upstream import (AirtableUpstream, DownModeUpstream, MockUpstream, Upstream, UpstreamRejected,
+                       UpstreamUnavailable)
 
 
 class JsonFormatter(logging.Formatter):
@@ -148,6 +149,19 @@ def create_app(settings: Settings | None = None, upstream: Upstream | None = Non
             if row.status == "pending":
                 return body("pending", row.request_id, 202)
             return body("duplicate", row.request_id, 200, original_status=row.status)
+
+        # New to this ledger, but the ledger can be younger than the external system (a restart
+        # on an ephemeral disk wipes it). If the deterministic Request ID is already there, this
+        # is a resubmission: say so honestly instead of answering "created" a second time.
+        try:
+            existing = wrapped.find("Request ID", row.request_id)
+        except (UpstreamUnavailable, UpstreamRejected):
+            existing = []  # can't tell; deliver() upserts on Request ID, so still no second row
+        if existing:
+            store.finish(row.request_id, "created", 0, upstream_id=existing[0]["id"])
+            logging.getLogger("api").info("already in upstream", extra={"request_id": row.request_id,
+                                                                     "upstream_id": existing[0]["id"]})
+            return body("duplicate", row.request_id, 200, original_status="created")
 
         status = deliver(row, store, wrapped, settings, **kwargs)
         return body(status, row.request_id, {"created": 201, "queued": 503, "failed": 502}[status])
