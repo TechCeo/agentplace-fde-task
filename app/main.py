@@ -48,6 +48,10 @@ def _setup_logging() -> None:
     root.setLevel(os.getenv("LOG_LEVEL", "INFO"))
 
 
+# A valid request is well under 4 KB (notes are capped at 1000 characters). Anything far larger
+# is a bug or abuse, so refuse it before parsing.
+MAX_BODY_BYTES = 64 * 1024
+
 MESSAGES = {
     "created": "Your request is saved in our booking system. Reference {rid}. Our team will confirm the visit time by email.",
     "duplicate": "We already have this request. Your reference is {rid}; there is no need to submit it again.",
@@ -113,9 +117,14 @@ def create_app(settings: Settings | None = None, upstream: Upstream | None = Non
     async def submit(request: Request, x_api_key: str | None = Header(default=None),
                      idempotency_key: str | None = Header(default=None)):
         check_key(x_api_key)
+        raw = await request.body()
+        if len(raw) > MAX_BODY_BYTES:
+            return JSONResponse({"status": "invalid", "errors": [
+                {"field": "body", "message": f"must be at most {MAX_BODY_BYTES // 1024} KB"}],
+                "message_for_customer": "That request is too large. Please shorten the notes."}, status_code=413)
         try:
-            payload = await request.json()
-        except ValueError:
+            payload = json.loads(raw)
+        except (ValueError, RecursionError):  # malformed, or nested deep enough to blow the stack
             payload = None
         try:
             req = validate_payload(payload, settings)
@@ -196,7 +205,21 @@ def create_app(settings: Settings | None = None, upstream: Upstream | None = Non
         records = upstream.find(field, value)
         return {"count": len(records),
                 "records": [{"id": r["id"], "request_id": r["fields"].get("Request ID"),
-                             "service_id": r["fields"].get("Service ID")} for r in records]}
+                             "service_id": r["fields"].get("Service ID"), "phone": r["fields"].get("Phone"),
+                             "preferred_time": r["fields"].get("Preferred Time")} for r in records]}
+
+    @app.post("/admin/purge-test-records")
+    def purge_test_records(x_api_key: str | None = Header(default=None)):
+        """Delete test data: only records whose Email is on example.com, the domain reserved for
+        examples and tests (RFC 2606), so a real customer's record can never match. Also forgets
+        them in the ledger, so a later identical test starts clean."""
+        check_key(x_api_key)
+        records = upstream.find_test_records()
+        deleted = upstream.delete([r["id"] for r in records]) if records else 0
+        rids = [r["fields"].get("Request ID") for r in records if r["fields"].get("Request ID")]
+        store.delete(rids)
+        logging.getLogger("api").warning(f"purged {deleted} test records")
+        return {"deleted": deleted, "request_ids": rids}
 
     @app.post("/admin/flush-queue")
     def flush(x_api_key: str | None = Header(default=None)):

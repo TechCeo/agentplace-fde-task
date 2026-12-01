@@ -7,6 +7,7 @@ error so the agent can ask the customer for exactly what is missing or wrong.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -39,6 +40,14 @@ SERVICES: dict[str, Service] = {
 REQUIRED_FIELDS = ("service_id", "name", "email", "phone", "preferred_time")
 OPTIONAL_FIELDS = ("notes",)
 _PHONE_CHARS = re.compile(r"[\s().-]")
+_NOTES_ALLOWED_CONTROLS = {"\n", "\r", "\t"}
+
+
+def _has_hidden_chars(value: str, allowed: set[str] = frozenset()) -> bool:
+    """Control and format characters (NUL, newlines, bidi overrides, zero-width) that a person
+    cannot see. They corrupt records downstream and can disguise what a name really says."""
+    allowed = set(allowed) | {"\u200d"}  # zero-width joiner builds emoji like 👩‍🔧: keep it
+    return any(unicodedata.category(ch) in ("Cc", "Cf") and ch not in allowed for ch in value)
 
 
 @dataclass(frozen=True)
@@ -91,6 +100,8 @@ def validate_payload(payload: Any, settings: Settings, now: datetime | None = No
         elif not isinstance(v, str):
             # str(12345) or str(["a@b.c"]) would slip past the later checks, so demand text.
             err(f, "must be text")
+        elif _has_hidden_chars(v):
+            err(f, "contains invisible or control characters")
     unknown = sorted(set(payload) - set(REQUIRED_FIELDS) - set(OPTIONAL_FIELDS))
     if unknown:
         err("body", f"unknown fields: {', '.join(unknown)}")
@@ -116,7 +127,10 @@ def validate_payload(payload: Any, settings: Settings, now: datetime | None = No
     if "phone" in present:
         raw_phone = _PHONE_CHARS.sub("", str(payload["phone"]))
         digits = raw_phone[1:] if raw_phone.startswith("+") else raw_phone
-        if not digits.isdigit() or not (7 <= len(digits) <= 15):
+        # Any script's digits count (a customer may type ٤١٥ or ４１５), but we store ASCII 0-9.
+        if digits.isdigit():
+            digits = "".join(str(unicodedata.digit(ch, -1)) for ch in digits)
+        if not (digits.isascii() and digits.isdigit()) or not (7 <= len(digits) <= 15):
             err("phone", "must be a phone number with 7 to 15 digits, e.g. +1 415 555 0100")
         else:
             phone = "+" + digits if raw_phone.startswith("+") else digits
@@ -147,6 +161,8 @@ def validate_payload(payload: Any, settings: Settings, now: datetime | None = No
     notes = "" if notes is None else notes
     if not isinstance(notes, str) or len(notes) > 1000:
         err("notes", "must be text of at most 1000 characters")
+    elif _has_hidden_chars(notes, _NOTES_ALLOWED_CONTROLS):
+        err("notes", "contains invisible or control characters")
 
     if errors:
         raise ValidationFailed(errors)

@@ -68,3 +68,20 @@ def test_find_uses_escaped_formula_and_follows_pages():
     assert [r["id"] for r in up.find("Email", 'a"b@example.com')] == ["rec1", "rec2"]
     assert seen[0].url.params["filterByFormula"] == '{Email}="a\\"b@example.com"'
     assert seen[1].url.params["offset"] == "p2"
+
+
+def test_purge_selects_example_com_and_deletes_in_batches_of_ten():
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if request.method == "GET":
+            return httpx.Response(200, json={"records": [{"id": f"rec{i}", "fields": {}} for i in range(23)]})
+        ids = request.url.params.get_list("records[]")
+        return httpx.Response(200, json={"records": [{"id": i, "deleted": True} for i in ids]})
+
+    up = AirtableUpstream(settings(), httpx.Client(transport=httpx.MockTransport(handler)))
+    recs = up.find_test_records()
+    assert 'RIGHT(LOWER({Email}), 12)="@example.com"' == calls[0].url.params["filterByFormula"]
+    assert up.delete([r["id"] for r in recs]) == 23
+    assert [len(c.url.params.get_list("records[]")) for c in calls[1:]] == [10, 10, 3]

@@ -216,3 +216,49 @@ def test_lookup_failure_falls_back_to_normal_delivery(env, good):
     r = env["client"].post("/requests", json=good)
     assert r.status_code == 503 and r.json()["status"] == "queued"
     assert not env["upstream"].records
+
+
+def test_invisible_and_control_characters_are_rejected(env, good):
+    """NUL, newlines and bidi overrides in a name are invisible to staff and corrupt records."""
+    for field, value in [("name", "Ada\u0000Lovelace"), ("name", "Ada\nLovelace"),
+                         ("name", "Ada‮ecalevol"), ("phone", "+1 415​555 0100"),
+                         ("notes", "gate code\u0000 1234")]:
+        r = env["client"].post("/requests", json={**good, field: value})
+        assert r.status_code == 422, (field, value, r.text)
+        assert r.json()["errors"][0]["field"] == field
+    assert not env["upstream"].records
+
+
+def test_notes_keep_newlines_and_names_keep_emoji(env, good):
+    good.update(name="Ada 👩‍🔧", notes="Gate code 1234\nDog is friendly\tthanks")
+    assert env["client"].post("/requests", json=good).status_code == 201
+
+
+def test_phone_digits_from_any_script_are_stored_as_ascii(env, good):
+    for i, phone in enumerate(["+١ ٤١٥ ٥٥٥ ٠١٠٠", "+１ ４１５ ５５５ ０１００"]):
+        r = env["client"].post("/requests", json={**good, "email": f"p{i}@example.com", "phone": phone})
+        assert r.status_code == 201, r.text
+        assert env["upstream"].records[r.json()["request_id"]]["fields"]["Phone"] == "+14155550100"
+
+
+def test_oversized_or_deeply_nested_body_is_refused_cleanly(env):
+    r = env["client"].post("/requests", content=b'{"notes":"' + b"x" * 70_000 + b'"}',
+                           headers={"Content-Type": "application/json"})
+    assert r.status_code == 413 and r.json()["errors"][0]["field"] == "body"
+    # 50 KB of '[' is under the size cap but deep enough to overflow the JSON parser's recursion.
+    r = env["client"].post("/requests", content=b"[" * 25_000 + b"]" * 25_000,
+                           headers={"Content-Type": "application/json"})
+    assert r.status_code == 422 and r.json()["status"] == "invalid"
+
+
+def test_purge_removes_only_example_com_records_and_their_ledger_rows(env, good):
+    test_rid = env["client"].post("/requests", json=good).json()["request_id"]  # Ada@Example.com
+    real = {**good, "email": "ada@brightside-customer.org"}
+    real_rid = env["client"].post("/requests", json=real).json()["request_id"]
+    assert env["client"].post("/admin/purge-test-records", headers={"X-API-Key": "wrong"}).status_code == 401
+    r = env["client"].post("/admin/purge-test-records").json()
+    assert r == {"deleted": 1, "request_ids": [test_rid]}
+    assert list(env["upstream"].records) == [real_rid]
+    assert env["client"].get(f"/requests/{test_rid}").status_code == 404
+    # The same test request can run again from a clean slate.
+    assert env["client"].post("/requests", json=good).status_code == 201
