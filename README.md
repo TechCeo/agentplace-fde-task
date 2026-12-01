@@ -2,7 +2,7 @@
 
 An Agentplace agent for a fictional home-services company, **Brightside Home Services**, lets a customer pick one of 5 services and submit a request with their contact details and a preferred time. This service sits between the agent and the external system (Airtable). It validates every field, makes sure the same request is never created twice, and handles the external system being down without ever telling the customer their booking is confirmed when it is not.
 
-- **Agent:** _link added once published_
+- **Agent:** https://0xd29csdsdwz.run.agentplace.io/
 - **External system:** Airtable table `Requests` (or an in-memory mock with the same behavior, for running locally)
 - **Stack:** Python 3.11+, FastAPI, SQLite, httpx
 
@@ -10,7 +10,7 @@ An Agentplace agent for a fictional home-services company, **Brightside Home Ser
 
 ```bash
 make install            # creates .venv and installs dependencies
-make test               # 31 unit tests: success, incomplete data, duplicates, outages
+make test               # 37 unit tests: success, incomplete data, duplicates, outages
 cp .env.example .env    # optional; defaults use the in-memory mock
 API_KEY=dev make run    # http://localhost:8000/docs
 ```
@@ -44,7 +44,7 @@ curl -s -X POST localhost:8000/admin/flush-queue -H X-API-Key:dev
 
 ### End-to-end suite against the live service
 
-`tests/e2e/e2e.mjs` runs 26 scenarios against a running deployment and the real Airtable table. Before and after each one it counts the actual Airtable rows through `GET /admin/upstream-records`, so every "no record was created" claim is checked downstream, not inferred from the response.
+`tests/e2e/e2e.mjs` runs 73 scenarios against a running deployment and the real Airtable table. Before and after each one it counts the actual Airtable rows through `GET /admin/upstream-records`, so every "no record was created" claim is checked downstream, not inferred from the response.
 
 ```bash
 API_KEY=... node tests/e2e/e2e.mjs https://brightside-booking-integration.onrender.com
